@@ -1477,9 +1477,12 @@ textarea{font-size:1rem;padding:8px}
   }
 
   // ---------- Compare airports ----------
+  const tzFmt = new Map();                        // one formatter per zone: creating them is slow
   function tzOffset(tz, t){                       // minutes east of UTC in time zone tz at instant t
     try {
-      const p = {}; new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
+      let f = tzFmt.get(tz);
+      if (!f) tzFmt.set(tz, f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }));
+      const p = {}; f
         .formatToParts(new Date(t)).forEach((x) => p[x.type] = x.value);
       return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - Math.floor(t / MIN) * MIN) / MIN);
     } catch (e) { return null; }
@@ -1831,9 +1834,10 @@ textarea{font-size:1rem;padding:8px}
     if (!result) return;
     cancelAnimationFrame(gRaf);
     gRaf = requestAnimationFrame(() => {
+      gRaf = 0;
       const t = sliderTime(), { route, conv, events, windows } = result; lastT = t;
       // lines show the sun angle itself (no ihtiyat), so a line meets the aircraft at the physical crossing
-      globe.draw({ route, t, conv: { ...conv, ihtiyat: {} }, events, hidden: hiddenLines,
+      globe.drawNow({ route, t, conv: { ...conv, ihtiyat: {} }, events, hidden: hiddenLines,
         fmtTime: (x, name) => { const d = new Date(name === "Sunrise" ? floorMin(x) : ceilMin(x)); return pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + "Z"; },
         colors: { ocean: css("--ocean"), land: css("--land"), coast: css("--coast"), night: css("--night"), muted: css("--muted"),
           grid: css("--grid"), halo: css("--halo"), route: css("--route"), accent: css("--accent"), ink: css("--ink") } });
@@ -1904,7 +1908,10 @@ textarea{font-size:1rem;padding:8px}
     setLive(false);
     $("gPlay").textContent = "❚❚"; $("gPlay").setAttribute("aria-label", "Pause");
     const stepMin = Math.max(1, Math.round(+sl.max / 400));   // whole flight in ~13 s
+    // no step while the last one is still waiting to be drawn: a slow device plays slower instead of
+    // stacking up frames, and the gaps between ticks keep Pause and other taps responsive
     playing = setInterval(() => {
+      if (gRaf) return;
       exactT = null; sl.value = Math.min(+sl.max, +sl.value + stepMin);
       drawGlobe();
       if (+sl.value >= +sl.max) stop();

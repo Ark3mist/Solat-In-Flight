@@ -88,12 +88,17 @@
     const src = root.SolatAirports; if (!src) return null;
     let region = null;
     try { region = new Intl.DisplayNames(["en"], { type: "region" }); } catch (e) {}
-    const list = [], byCode = {};
+    const list = [], byCode = {}, names = {};          // country names looked up once per country, not per airport
+    const countryOf = (cc) => {
+      if (cc in names) return names[cc];
+      let n = cc; try { if (region) n = region.of(cc) || cc; } catch (e) {}
+      return names[cc] = n;
+    };
     for (const line of src.data.split("\n")) {
       const f = line.split("|");
-      let country = f[4]; try { if (region) country = region.of(f[4]) || f[4]; } catch (e) {}
-      const a = { icao: f[0], iata: f[1], name: f[2], city: f[3], cc: f[4], country, lat: +f[5], lon: +f[6], tz: src.tz[+f[7]] };
-      a.key = fold(`${a.city} ${a.name} ${a.country}`);
+      const a = { icao: f[0], iata: f[1], name: f[2], city: f[3], cc: f[4], country: countryOf(f[4]), lat: +f[5], lon: +f[6], tz: src.tz[+f[7]] };
+      a.fc = fold(a.city); a.fn = fold(a.name);         // folded once, for search
+      a.key = `${a.fc} ${a.fn} ${fold(a.country)}`;
       list.push(a); byCode[a.iata] = a; if (a.icao && !byCode[a.icao]) byCode[a.icao] = a;
     }
     return APT = { list, byCode };
@@ -111,15 +116,16 @@
     const db = aptDb(); q = fold(q).trim(); if (!db || !q) return [];
     q = ALIAS[q] || q;
     const Q = q.toUpperCase(), words = q.split(/[\s,]+/).filter(Boolean), big = (a) => STATIONS[a.iata] ? 1 : 0;
+    const wordRe = words.map((w) => new RegExp("(^|[^a-z])" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     const hits = [];
     for (const a of db.list) {
       let s = 0;
       if (a.iata === Q || a.icao === Q) s = 100;
       else if (q.length >= 2 && (a.iata.startsWith(Q) || a.icao.startsWith(Q))) s = 60;
       if (words.every((w) => a.key.includes(w))) {
-        const c = fold(a.city), nm = fold(a.name), parts = c.split(/,\s*/);
+        const c = a.fc, nm = a.fn, parts = c.split(/,\s*/);
         s = Math.max(s, parts.includes(q) ? 90 : parts.some((p) => p.startsWith(q)) ? 80 : nm.startsWith(q) ? 70
-          : words.every((w) => new RegExp("(^|[^a-z])" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).test(a.key)) ? 50 : q.length >= 3 ? 30 : 0);
+          : wordRe.every((re) => re.test(a.key)) ? 50 : q.length >= 3 ? 30 : 0);
       }
       if (s) hits.push([s + big(a) * 5 + (/intl/i.test(a.name) ? 2 : 0), a]);
     }
