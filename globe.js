@@ -116,6 +116,7 @@
     const over = document.createElement("canvas");
     const og = over.getContext("2d");
     let last = null, raf = 0;
+    let nightKey = "", rtCache = null;                           // reused between frames: night shading, sampled route
     const redraw = () => { if (!last) return; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => draw(last)); };
     const changed = () => opts.onViewChange && opts.onViewChange({ ...view });
 
@@ -324,23 +325,32 @@
       g.strokeStyle = colors.coast; g.lineWidth = Math.max(0.6, 0.7 * lw); g.stroke();
 
       // ---- night / twilight overlay (smooth, rendered small and scaled up) ----
-      const M = Math.min(N, 480);
-      if (over.width !== M) { over.width = over.height = M; }
-      const img = og.createImageData(M, M), d = img.data;
-      const ss = subsolar(t), SV = vec(ss.lat, ss.lon), nc = hexRgb(colors.night);
-      const sDay = Math.sin(-0.833 * D2R), sNight = Math.sin(-18 * D2R), k = N / M;
-      for (let y = 0; y < M; y++) {
-        const Y = (cy - (y + 0.5) * k) / R;
-        for (let x = 0; x < M; x++) {
-          const X = ((x + 0.5) * k - cx) / R, rr = X * X + Y * Y, o = (y * M + x) * 4;
-          if (rr > 1) { d[o + 3] = 0; continue; }
-          const Z = Math.sqrt(1 - rr);
-          const s = (Z * C[0] + X * E[0] + Y * Nn[0]) * SV[0] + (Z * C[1] + X * E[1] + Y * Nn[1]) * SV[1] + (Z * C[2] + X * E[2] + Y * Nn[2]) * SV[2];
-          let n = (sDay - s) / (sDay - sNight); n = n < 0 ? 0 : n > 1 ? 1 : n; n = n * n * (3 - 2 * n);
-          d[o] = nc[0]; d[o + 1] = nc[1]; d[o + 2] = nc[2]; d[o + 3] = Math.round(n * 205);
+      // The twilight band is 18 degrees wide, so 240 px scaled up loses nothing visible. The shading is
+      // recomputed only when the view, the size or the sun (to ~0.05 deg, about 12 s of time) has moved.
+      const M = Math.min(N, 240);
+      const ss = subsolar(t), SV = vec(ss.lat, ss.lon);
+      const key = [N, R.toFixed(2), view.lat.toFixed(4), view.lon.toFixed(4), ss.lat.toFixed(2), (ss.lon / 0.05).toFixed(0), colors.night].join();
+      if (key !== nightKey) {
+        nightKey = key;
+        if (over.width !== M) { over.width = over.height = M; }
+        const img = og.createImageData(M, M), d = img.data;
+        const nc = hexRgb(colors.night);
+        const sDay = Math.sin(-0.833 * D2R), sNight = Math.sin(-18 * D2R), k = N / M;
+        for (let y = 0; y < M; y++) {
+          const Y = (cy - (y + 0.5) * k) / R;
+          for (let x = 0; x < M; x++) {
+            let X = ((x + 0.5) * k - cx) / R, YY = Y, rr = X * X + Y * Y; const o = (y * M + x) * 4;
+            // shade a little past the rim (the disc clip hides it) so the scaled-up edge has no light fringe
+            if (rr > 1.1) { d[o + 3] = 0; continue; }
+            if (rr > 1) { const m = Math.sqrt(rr); X /= m; YY /= m; rr = 1; }
+            const Z = Math.sqrt(1 - rr);
+            const s = (Z * C[0] + X * E[0] + YY * Nn[0]) * SV[0] + (Z * C[1] + X * E[1] + YY * Nn[1]) * SV[1] + (Z * C[2] + X * E[2] + YY * Nn[2]) * SV[2];
+            let n = (sDay - s) / (sDay - sNight); n = n < 0 ? 0 : n > 1 ? 1 : n; n = n * n * (3 - 2 * n);
+            d[o] = nc[0]; d[o + 1] = nc[1]; d[o + 2] = nc[2]; d[o + 3] = Math.round(n * 205);
+          }
         }
+        og.putImageData(img, 0, 0);
       }
-      og.putImageData(img, 0, 0);
       g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
       g.drawImage(over, 0, 0, N, N);
       g.restore();
@@ -498,13 +508,18 @@
       const segNm = Math.max(1, 40 / view.zoom);
       const flown = [], toFly = [];
       const W = route.wps;
-      for (let i = 0; i + 1 < W.length; i++) {
-        const a = W[i], b = W[i + 1], legNm = S.gcNm(a, b), n = Math.max(1, Math.ceil(legNm / segNm));
-        for (let j = (i === 0 ? 0 : 1); j <= n; j++) {
-          const f = j / n, q = S.gcInterp(a, b, f), tt = a.eto + (b.eto - a.eto) * f;
-          (tt <= t ? flown : toFly).push([q.lat, q.lon]);
+      if (!rtCache || rtCache.route !== route || rtCache.segNm !== segNm) {   // sample once per route and zoom
+        const pts = [];
+        for (let i = 0; i + 1 < W.length; i++) {
+          const a = W[i], b = W[i + 1], legNm = S.gcNm(a, b), n = Math.max(1, Math.ceil(legNm / segNm));
+          for (let j = (i === 0 ? 0 : 1); j <= n; j++) {
+            const f = j / n, q = S.gcInterp(a, b, f);
+            pts.push([q.lat, q.lon, a.eto + (b.eto - a.eto) * f]);
+          }
         }
+        rtCache = { route, segNm, pts };
       }
+      for (const q of rtCache.pts) (q[2] <= t ? flown : toFly).push(q);
       flown.push([here.lat, here.lon]); toFly.unshift([here.lat, here.lon]);
       polyline(toFly, { strokeStyle: colors.halo, lineWidth: 4 * lw, globalAlpha: 0.6 });
       polyline(toFly, { strokeStyle: colors.route, lineWidth: 2.2 * lw, dash: [7 * lw, 5 * lw] });
@@ -567,6 +582,7 @@
 
     return {
       draw(p) { last = p; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => draw(p)); },
+      drawNow(p) { last = p; cancelAnimationFrame(raf); draw(p); },   // caller is already inside an animation frame
       setFollow(v) { view.follow = !!v; redraw(); },
       zoomBy(f) { setZoom(view.zoom * f); },
       setZoom,
