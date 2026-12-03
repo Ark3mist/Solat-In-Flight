@@ -414,6 +414,10 @@ section#routeSec.showll .wp input[data-k=lat],section#routeSec.showll .wp input[
 .wpnow{position:relative;justify-self:center;min-height:0;padding:4px 6px;border:0;border-radius:4px;background:var(--accent);color:var(--accent-ink);font:700 10px/1 var(--e-mono);letter-spacing:.06em}
 .wpnow::before{content:"";position:absolute;inset:-10px -4px}
 .wp.wpflash{animation:wpflash 1.6s ease-out}
+/* waypoint picked on the globe: stays marked until the user taps elsewhere */
+#routeSec .wp.wpsel{position:relative;opacity:1;border-radius:8px;background:color-mix(in srgb,var(--accent) 16%,transparent);box-shadow:0 0 0 2px var(--accent),0 0 14px color-mix(in srgb,var(--accent) 45%,transparent)}
+#routeSec .wp.wpsel .tag{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.fl6 > div.wpsel input{box-shadow:0 0 0 2px var(--accent);border-color:var(--accent)}
 @keyframes wpflash{0%,40%{box-shadow:0 0 0 2px var(--accent);border-radius:8px;background:var(--soft)}100%{box-shadow:0 0 0 2px transparent}}
 /* whole-app controls: 44px touch height */
 table,.mono,.gtime,.avail{font-variant-numeric:tabular-nums}
@@ -752,6 +756,7 @@ textarea{font-size:1rem;padding:8px}
   }
   // ---------- library: saved waypoints + routes (browser storage) ----------
   let result = null;                              // last calculation
+  let selWp = -1, selLen = 0;                     // waypoint row marked after a tap on the globe
   let fixes = store.get("solat.fixes") || {};     // { NAME: {lat:"N..", lon:"E.."} }
   let routes = store.get("solat.routes") || {};   // { name: {wps:[{id,lat,lon}], saved:iso} }
   const dl = document.createElement("datalist"); dl.id = "stations";
@@ -908,9 +913,10 @@ textarea{font-size:1rem;padding:8px}
 
   function renderWps(changedAt = -1, moved = 0, flMoved = []){
     const box = $("wps"); box.innerHTML = "";
+    if (state.wps.length !== selLen) selWp = -1;           // a fix added or removed: the index no longer points at it
     state.wps.forEach((w, i) => {
       const first = i === 0, last = i === state.wps.length - 1;
-      const row = document.createElement("div"); row.className = "wp";
+      const row = document.createElement("div"); row.className = i === selWp ? "wp wpsel" : "wp";
       row.innerHTML =
         `<span class="tag">${first ? "DEP" : last ? "ARR" : i}</span>` +
         `<input class="mono" value="${esc(w.id)}" data-k="id" aria-label="${first ? "Departure airport" : last ? "Arrival airport" : "Ident"}" autocomplete="off" autocapitalize="characters" spellcheck="false"${first || last ? ' placeholder="City/code"' : ""}${aptTitle(w.id)}>` +
@@ -1814,20 +1820,40 @@ textarea{font-size:1rem;padding:8px}
   setInterval(() => { if (live && curTab === "globe" && !document.hidden) syncLive(); }, 20000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && curTab === "globe") syncLive(); });
   // Globe tap on a waypoint: open it in the Route for editing (DEP/ARR times live in the Flight box)
+  // Bring a row into view without the page and the list fighting each other: centre it inside the
+  // waypoint list (its own scroll box) first, then centre that spot between the app bar and tab bar.
+  function revealRow(row){
+    const box = $("wps"), br = box.getBoundingClientRect(), rr = row.getBoundingClientRect();
+    box.scrollTop += (rr.top - br.top) - (box.clientHeight - rr.height) / 2;
+    const r2 = row.getBoundingClientRect(), top = $("tabTitle").closest(".appbar")?.getBoundingClientRect().bottom || 0;
+    const bottom = window.innerHeight - (document.querySelector(".tabbar")?.offsetHeight || 0);
+    window.scrollTo({ top: window.scrollY + r2.top + r2.height / 2 - (top + bottom) / 2, behavior: "instant" });
+  }
+  function clearSel(){
+    selWp = -1; document.querySelectorAll(".wpsel").forEach((e) => e.classList.remove("wpsel"));
+  }
+  // a tap anywhere outside the marked row (or field) clears the mark
+  document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".wpsel")) clearSel(); }, true);
   function editWaypoint(i){
     const W = state.wps, rw = result && result.route.wps[i];
     if (rw && W[i] && (W[i].id || "") !== rw.name && !/^(DEP|ARR|WP\d+)$/.test(rw.name)) { const j = W.findIndex((w) => w.id === rw.name); if (j >= 0) i = j; }
     if (!W[i]) return;
-    showTab("flight");
+    // No focus on purpose: on a tablet that opens the keyboard over the very row being shown.
+    // The row is marked instead; the user taps ETA or FL to edit.
+    clearSel();
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    showTab("flight", true);
     const first = i === 0, last = i === W.length - 1;
-    const sec = first || last ? $("flightSec") : $("routeSec");
-    if (sec.classList.contains("min")) sec.querySelector(".minbtn").click();
+    if ($("flightSec").classList.contains("min") && (first || last)) $("flightSec").querySelector(".minbtn").click();
     if ($("routeSec").classList.contains("min")) $("routeSec").querySelector(".minbtn").click();
-    const row = $("wps").children[i];
-    if (row) { row.classList.remove("wpflash"); void row.offsetWidth; row.classList.add("wpflash"); }
-    const inp = first ? $("dep") : last ? $("arr") : row && row.querySelector("input[data-k=eto]");
-    (first || last ? $("flightSec") : row || sec).scrollIntoView({ block: "center" });
-    if (inp) { inp.focus({ preventScroll: true }); try { inp.select(); } catch (e) {} }
+    const row = $("wps").children[i]; if (!row) return;
+    selWp = i; selLen = W.length; row.classList.add("wpsel");
+    if (first || last) { const f = $(first ? "dep" : "arr").parentElement; f.classList.add("wpsel"); }
+    // let the tab and the opened sections lay out, then place the row once
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (first || last) { const f = $(first ? "dep" : "arr").getBoundingClientRect(); window.scrollTo({ top: window.scrollY + f.top - 80, behavior: "instant" }); }
+      else revealRow(row);
+    }));
   }
   function sliderTime(){ return result ? (exactT !== null ? exactT : result.route.start + (+$("gSlider").value) * MIN) : null; }
   function drawGlobe(){
@@ -2242,7 +2268,7 @@ textarea{font-size:1rem;padding:8px}
     $("hereOk").innerHTML = ok ? '<span style="color:var(--accent)">✓ official</span>' : '<span style="color:var(--err)">⚠ not the official address</span>';
   })();
   // Version MAJOR-HOTFIX-YY: MAJOR = major change, HOTFIX = 01, 02, 03… (back to 01 after a major change), YY = year of the update.
-  const APP_VERSION = "1-15-26", APP_DATE = Date.UTC(2026, 11, 3);
+  const APP_VERSION = "1-16-26", APP_DATE = Date.UTC(2026, 11, 3);
   const MAG_EXPIRES = Date.UTC(2029, 11, 31);        // WMM2025 is valid to 2030.0
   const dFmt = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   function showVersion(){
