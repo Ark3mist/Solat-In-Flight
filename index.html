@@ -1048,6 +1048,7 @@ textarea{font-size:1rem;padding:8px}
     save(); renderWps(); autoRun();
   });
   SIMPLE.forEach((k) => $(k).addEventListener("change", save));
+  $("date").addEventListener("change", () => { save(); autoRun(); });   // a new date moves every prayer time
   const routeSec = $("wps").closest("section");
   function setLL(on){ state.showLL = !!on; routeSec.classList.toggle("showll", !!on); $("llToggle").setAttribute("aria-pressed", String(!!on)); }
   setLL(state.showLL);
